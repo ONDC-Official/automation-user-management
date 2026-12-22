@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - release-staging
+      - release-uat
 
 permissions:
   packages: write
@@ -36,13 +37,24 @@ jobs:
 
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
 
-          if [ "${{ github.ref_name }}" = "main" ]; then
-            ENV=dev
-            TARGET="k8/aws/helm/service-layer/values.yaml"
-          else
-            ENV=staging
-            TARGET="k8/aws/helm/service-layer/values-staging.yaml"
-          fi
+          case "${{ github.ref_name }}" in
+            release-uat)
+              ENV=uat
+              TARGET="k8/aws/helm/service-layer/values-uat.yaml"
+              ;;
+            release-staging)
+              ENV=staging
+              TARGET="k8/aws/helm/service-layer/values-staging.yaml"
+              ;;
+            main)
+              ENV=dev
+              TARGET="k8/aws/helm/service-layer/values.yaml"
+              ;;
+            *)
+              echo "::error::Branch '${{ github.ref_name }}' is not mapped to an environment"
+              exit 1
+              ;;
+          esac
 
           IMAGE_TAG="${ENV}-${SEMVER}-${SHORT_SHA}"
 
@@ -76,7 +88,7 @@ jobs:
           images: ghcr.io/ondc-official/automation-user-management
           tags: |
             type=raw,value=${{ needs.version.outputs.image_tag }}
-            type=raw,value=latest,enable=${{ github.ref_name != 'main' }}
+            type=raw,value=latest,enable=${{ github.ref_name != 'main' && github.ref_name != 'release-uat' }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.event.repository.html_url }}
@@ -182,8 +194,16 @@ jobs:
             echo "Image tag already up to date, skipping commit."
           else
             git commit -m "ci: update automation-user-management image tag to ${{ needs.version.outputs.image_tag }} (${{ needs.version.outputs.environment }})"
+            pushed=false
             for i in 1 2 3; do
-              git pull --rebase origin main && git push && break
+              if git pull --rebase origin main && git push; then
+                pushed=true
+                break
+              fi
               sleep $((i * 5))
             done
+            if [ "$pushed" != true ]; then
+              echo "::error::Could not push the image tag update to automation-iac"
+              exit 1
+            fi
           fi
