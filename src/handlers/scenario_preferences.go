@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"log"
+	"regexp"
 	"strings"
 
 	"automation-developer-guide/src/database"
@@ -17,6 +18,39 @@ var validateSP = validator.New()
 
 func isValidConfigKey(key string) bool {
 	return key != "" && !strings.Contains(key, "$") && !strings.ContainsRune(key, 0)
+}
+
+// configNameMaxLength and configNamePattern are the rules for a new config name,
+// the same ones the website checks (savedConfig.ts: validateConfigName). The name
+// is part of the web address, so it is kept to characters that pass through
+// unchanged; starting with a letter or digit keeps "." and ".." out of the path.
+const configNameMaxLength = 50
+
+var configNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// isValidNewConfigName reports whether key may be used as the name of a new config.
+func isValidNewConfigName(key string) bool {
+	return len(key) <= configNameMaxLength && configNamePattern.MatchString(key)
+}
+
+// hasConfigKey reports whether the user already has a config saved under key.
+// Configs saved before the name rule existed may break it; they can still be
+// updated (and deleted), so nobody loses an older config.
+func hasConfigKey(userID, key string) (bool, error) {
+	var doc models.UserScenarioPreferences
+	err := database.FindOne("scenario_preferences", bson.M{"user_id": userID}, &doc)
+	if err == mongo.ErrNoDocuments {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range doc.Preferences {
+		if entry.ConfigKey == key {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // HandleGetScenarioPreferences returns the full preferences map for the authenticated user.
@@ -54,6 +88,16 @@ func HandleUpsertScenarioPreference(c *fiber.Ctx) error {
 	configKey := c.Params("config_key")
 	if !isValidConfigKey(configKey) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid config_key"})
+	}
+	if !isValidNewConfigName(configKey) {
+		exists, err := hasConfigKey(userID, configKey)
+		if err != nil {
+			log.Printf("scenario_preferences PUT lookup error for user %s: %v", userID, err)
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to save preference"})
+		}
+		if !exists {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid config_key"})
+		}
 	}
 
 	var config models.PreferenceConfig
